@@ -1,0 +1,35 @@
+#!/bin/bash
+# Import a trusted, idle Git worktree, including ignored and untracked files.
+# Only HEAD history and staged changes are transferred, not remotes or hooks.
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    echo 'usage: layerfs-import-worktree STORE/PROJECT WORKTREE' >&2
+    exit 2
+fi
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+src=$(cd -- "$2" && pwd -P)
+[[ -f "$src/.git" && ! -L "$src/.git" ]] || { echo 'expected a linked Git worktree root' >&2; exit 1; }
+head=$(git -C "$src" rev-parse --verify HEAD)
+branch=$(git -C "$src" symbolic-ref -q HEAD || true)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/layerfs-import.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+dst=$(cd "$tmp" && pwd -P)
+[[ "$dst/" != "$src/"* ]] || { echo 'set TMPDIR outside the worktree' >&2; exit 1; }
+git init -q --template= --object-format="$(git -C "$src" rev-parse --show-object-format)" "$dst"
+git -C "$dst" fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules "$src" HEAD
+git -C "$dst" cat-file -e "$head^{commit}"
+if [[ -n "$branch" ]]; then
+    git -C "$dst" symbolic-ref HEAD "$branch"
+    git -C "$dst" update-ref HEAD "$head"
+else
+    git -C "$dst" update-ref --no-deref HEAD "$head"
+fi
+git -C "$dst" read-tree HEAD
+git -C "$src" diff --cached --binary --no-ext-diff --no-textconv --no-renames --src-prefix=a/ --dst-prefix=b/ "$head" | \
+    git -C "$dst" apply --cached --allow-empty --whitespace=nowarn
+rsync -a --exclude='/.git' "$src/" "$dst/"
+if [[ -n $(find "$dst" -path "$dst/.git" -prune -o -name .git -print -quit) ]]; then
+    echo 'nested Git repositories and initialized submodules are not supported' >&2
+    exit 1
+fi
+layerfs project init "$1" "$dst"
