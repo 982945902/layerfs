@@ -224,6 +224,9 @@ pub fn init(home: &Path, events: &mut Events<'_>, request: &ProjectInit) -> Outc
             }
         }
     }
+    if !link {
+        super::send::check_gitfile(Path::new(folder))?;
+    }
     progress(events, "check", None);
     let timeout = request.timeout.unwrap_or(INIT_TIMEOUT_MS);
     intent::claim_with(

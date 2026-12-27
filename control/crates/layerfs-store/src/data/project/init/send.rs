@@ -181,6 +181,47 @@ pub fn root(folder: &Path) -> Result<Metadata> {
     }
 }
 
+/// A host mount can resolve a linked worktree's gitfile back into the
+/// original checkout. Check the pointer without opening its target.
+pub(super) fn check_gitfile(folder: &Path) -> Result<()> {
+    let path = folder.join(".git");
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io(&path, e)),
+    }
+    let mut text = Vec::new();
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .and_then(|file| file.take(1 << 20).read_to_end(&mut text))
+        .map_err(|e| io(&path, e))?;
+    let Some(mut name) = text.strip_prefix(b"gitdir: ") else {
+        return Ok(());
+    };
+    while matches!(name.last(), Some(b'\r' | b'\n')) {
+        name = &name[..name.len() - 1];
+    }
+    let mut depth = 0;
+    for part in Path::new(OsStr::from_bytes(name)).components() {
+        use std::path::Component;
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => {
+                return Err(refused(
+                    "InvalidInput",
+                    "the root .git file points outside the snapshot or uses an absolute path; import a standalone clone instead",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Visits every entry of `folder`, depth first, a directory's `Leave` after
 /// its contents; refuses what Init refuses of project `project`.
 fn walk(folder: &Path, project: &str, visit: &mut Visitor<'_>) -> Result<()> {

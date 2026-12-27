@@ -436,6 +436,32 @@ fn private_home(tag: &str) -> PathBuf {
     home
 }
 
+#[test]
+fn project_init_refuses_external_root_gitfiles_before_claiming_the_name() {
+    let home = private_home("gitfile");
+    let folder = tempdir("gitfile-folder");
+    ok(&home, "store.create", &[("name", t("shop"))]);
+    let args = [
+        ("project", t("shop/api")),
+        ("folder", t(&folder.display().to_string())),
+    ];
+    let git = folder.join(".git");
+    for target in ["/repo/.git/worktrees/a", "../repo", "dir/../../repo"] {
+        std::fs::write(&git, format!("gitdir: {target}\r\n")).unwrap();
+        let error = refused(&home, "project.init", &args);
+        assert_eq!(error.code, "InvalidInput");
+        assert!(error.message.contains("standalone clone"));
+    }
+    std::fs::create_dir(folder.join("metadata")).unwrap();
+    std::fs::write(&git, b"gitdir: ./metadata\n").unwrap();
+    let first = ok(&home, "project.init", &args);
+    std::fs::write(&git, b"gitdir: ../repo\n").unwrap();
+    let again = ok(&home, "project.init", &args);
+    assert_eq!(again.get("commit"), first.get("commit"));
+    std::fs::remove_dir_all(folder).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+}
+
 /// A `project.init` name collision is the typed `NameTaken`: the home record
 /// first, and the Store's own holder when the home has no record for it.
 #[test]
